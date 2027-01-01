@@ -107,6 +107,7 @@ type EditorPaneCanvasProps = {
   onMarkdownSourceReady: () => void;
   markdownAiMenu: MarkdownAiMenuPosition;
   onRequestSelectionAi: (mode: "explain" | "translate" | "ask") => void;
+  onCopySelectedMarkdown: () => void;
   onEditorClickCapture: (event: ReactMouseEvent<HTMLDivElement>) => void;
   onEditorMouseOver: (event: ReactMouseEvent<HTMLDivElement>) => void;
   onEditorMouseOut: (event: ReactMouseEvent<HTMLDivElement>) => void;
@@ -174,6 +175,7 @@ export const EditorPaneCanvas = ({
   onMarkdownSourceReady,
   markdownAiMenu,
   onRequestSelectionAi,
+  onCopySelectedMarkdown,
   onEditorClickCapture,
   onEditorMouseOver,
   onEditorMouseOut,
@@ -198,7 +200,7 @@ export const EditorPaneCanvas = ({
     <div className="relative min-h-0 min-w-0 flex-1">
       {desktopFocusMode && focusZoomVisible && (
         <div
-          className="pointer-events-none absolute right-5 top-3 z-30 rounded-full border border-slate-200/90 bg-card/95 px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-sm backdrop-blur-sm dark:border-slate-700 dark:text-slate-200"
+          className="pointer-events-none absolute right-5 top-3 z-30 rounded-full border border-slate-200/90 bg-card/95 px-3 py-1 text-xs font-semibold tabular-nums text-slate-700 shadow-sm backdrop-blur-sm"
           role="status"
           aria-live="polite"
           data-focus-zoom-indicator=""
@@ -340,7 +342,7 @@ export const EditorPaneCanvas = ({
             ) : useMarkdownSourceEditor ? (
               <div ref={markdownMenuAnchorRef} className="relative min-h-0 flex-1">
                 {richTableEditBlocked ? (
-                  <div role="alert" className="absolute inset-x-3 bottom-3 z-50 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 shadow-sm dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100">
+                  <div role="alert" className="absolute inset-x-3 bottom-3 z-50 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 shadow-sm">
                     {t("editor.richTableSourceProtection")}
                   </div>
                 ) : null}
@@ -381,6 +383,7 @@ export const EditorPaneCanvas = ({
                       onExplain={() => onRequestSelectionAi("explain")}
                       onTranslate={() => onRequestSelectionAi("translate")}
                       onAsk={() => onRequestSelectionAi("ask")}
+                      onCopyMarkdown={onCopySelectedMarkdown}
                     />
                   </div>
                 ) : null}
@@ -402,6 +405,7 @@ export const EditorPaneCanvas = ({
                     onExplain={() => onRequestSelectionAi("explain")}
                     onTranslate={() => onRequestSelectionAi("translate")}
                     onAsk={() => onRequestSelectionAi("ask")}
+                    onCopyMarkdown={onCopySelectedMarkdown}
                   />
                 </BubbleMenu>
                 {showMagazineCover || showChapterNavigation ? (

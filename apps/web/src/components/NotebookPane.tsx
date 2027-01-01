@@ -38,11 +38,12 @@ import { NotebookTreeItem } from "./NotebookTreeItem";
 import { api, getConfiguredDesktopApiBaseUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useShowDescendantNotesPreference } from "@/lib/descendant-notes-preference";
-import type { Notebook, AuthUser, CloudInstanceInfo, NoteCreateKind } from "@edgeever/shared";
+import type { Notebook, AuthUser, CloudInstanceInfo, NoteCreateKind, TagSummary } from "@edgeever/shared";
 import type { NotebookDropPosition, NotebookSortMode } from "@/lib/app-helpers";
 import type { SyncQueueSummary } from "@/lib/sync-queue";
 import {
   buildNotebookTree,
+  getNotebookAncestorIds,
   getNotebookSortOptions,
   getNotebookSortComparator,
   hasEdgeEverDragData,
@@ -53,6 +54,7 @@ import {
   writeNotebookTreeCollapsedIdsPreference,
   writeNotebookSortPreference,
 } from "@/lib/app-helpers";
+import { usePinnedTagsSection } from "@/lib/pinned-tags";
 import type { EdgeEverPluginHost } from "@/lib/plugins/plugin-host";
 import { ClientDownloadLinks } from "./ClientDownloadLinks";
 import { resolveAvatarInitials, resolveSafeAvatarUrl } from "@/lib/avatar";
@@ -79,6 +81,8 @@ import {
   renderPluginSidebarIcon,
 } from "./notebook-pane/SidebarPrimitives";
 import { SyncStatusBar } from "./notebook-pane/SyncStatusBar";
+import { PinnedTagList } from "./notebook-pane/PinnedTagList";
+import { PinnedGroupDropLine, hasPinnedGroupDragData, usePinnedGroupDrag } from "./notebook-pane/pinned-group-drag";
 
 const NOTEBOOK_DRAG_SCROLL_EDGE_PX = 56;
 const NOTEBOOK_DRAG_SCROLL_MAX_STEP_PX = 18;
@@ -103,6 +107,12 @@ export const NotebookPane = ({
   onOpenSharedWithMe,
   showSharedWithMe = false,
   onOpenTags,
+  pinnedTags,
+  onLoadTags,
+  selectedTag,
+  onSelectTag,
+  onTogglePinnedTag,
+  onMovePinnedTag,
   onOpenAssets,
   onOpenTemplates,
   onOpenImport,
@@ -148,6 +158,12 @@ export const NotebookPane = ({
   onOpenSharedWithMe?: () => void;
   showSharedWithMe?: boolean;
   onOpenTags: () => void;
+  pinnedTags: string[];
+  onLoadTags: () => Promise<{ tags: TagSummary[] }>;
+  selectedTag: string | null;
+  onSelectTag: (tag: string) => void;
+  onTogglePinnedTag: (tag: string) => void;
+  onMovePinnedTag: (tag: string, targetTag: string, position: "before" | "after") => void;
   onOpenAssets: () => void;
   onOpenTemplates: () => void;
   onOpenImport?: () => void;
@@ -206,7 +222,7 @@ export const NotebookPane = ({
     <span
       data-profile-avatar-initials="true"
       aria-hidden="true"
-      className="flex h-[18px] w-[18px] shrink-0 select-none items-center justify-center rounded-full bg-gradient-to-b from-[#f1f3f6] to-[#e4e8ee] text-[10px] font-semibold leading-none text-[#2a3037] ring-1 ring-slate-900/10 dark:from-[#3d444d] dark:to-[#2a3037] dark:text-slate-100 dark:ring-white/15"
+      className="flex h-[18px] w-[18px] shrink-0 select-none items-center justify-center rounded-full bg-gradient-to-b from-[#f1f3f6] to-[#e4e8ee] text-[10px] font-semibold leading-none text-[#2a3037] ring-1 ring-slate-900/10 dark:from-[#3d444d] dark:to-[#2a3037] dark:text-[#eceff3] dark:ring-white/15"
     >
       {profileAvatarInitials}
     </span>
@@ -251,6 +267,7 @@ export const NotebookPane = ({
         : cloudTier === "pro"
           ? t("accountInfo.cloudPlans.pro")
           : "Cloud";
+  const scrolledNotebookId = useRef<string | null>(null);
   const notebookScrollRef = useRef<HTMLDivElement | null>(null);
   const notebookDragScrollFrameRef = useRef<number | null>(null);
   const [expandSiblingsRequest, setExpandSiblingsRequest] = useState<{ parentId: string | null; token: number } | null>(null);
@@ -292,7 +309,7 @@ export const NotebookPane = ({
   }, []);
 
   const handleNotebookScrollDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!hasEdgeEverDragData(event.dataTransfer)) {
+    if (!hasEdgeEverDragData(event.dataTransfer) && !hasPinnedGroupDragData(event.dataTransfer)) {
       stopNotebookDragAutoScroll();
       return;
     }
@@ -339,6 +356,14 @@ export const NotebookPane = ({
     retry: false,
     refetchOnMount: "always",
   });
+  const pinnedTagsSection = usePinnedTagsSection();
+  const pinnedGroupDrag = usePinnedGroupDrag(pinnedTagsSection, stopNotebookDragAutoScroll);
+  const tagsQuery = useQuery({
+    queryKey: ["tags"],
+    queryFn: onLoadTags,
+    networkMode: "offlineFirst",
+    enabled: pinnedTags.length > 0 && !pinnedTagsSection.collapsed && !collapsed,
+  });
   const sharedNotebookIds = useMemo(() => new Set(notebookSharesQuery.data?.shares.map(share => share.notebookId) ?? []), [notebookSharesQuery.data]);
   const tree = useMemo(() => buildNotebookTree(notebooks, getNotebookSortComparator(notebookSortMode)), [notebooks, notebookSortMode]);
   const activeNotebookSortLabel = notebookSortOptions.find((option) => option.value === notebookSortMode)?.label ?? t("options.notebookSort.nameAsc");
@@ -381,24 +406,67 @@ export const NotebookPane = ({
   }, []);
 
   useEffect(() => {
-    if (!selectedNotebookId) {
+    if (scrolledNotebookId.current === selectedNotebookId) return;
+    scrolledNotebookId.current = null;
+    if (!selectedNotebookId || collapsed || notebookSectionCollapsed || isLoading) return;
+
+    const ancestors = getNotebookAncestorIds(tree, selectedNotebookId);
+    const closed = ancestors.filter((id) => id !== selectedNotebookId && collapsedNotebookIds.has(id));
+    if (closed.length > 0) {
+      setCollapsedNotebookIds((current) => {
+        const next = new Set(current);
+        for (const id of closed) next.delete(id);
+        return next;
+      });
       return;
     }
 
-    window.setTimeout(() => {
-      const selectedNode = notebookScrollRef.current?.querySelector<HTMLElement>(
-        `[data-notebook-id="${CSS.escape(selectedNotebookId)}"]`
-      );
+    const selectedNode = notebookScrollRef.current?.querySelector<HTMLElement>(
+      `[data-notebook-id="${CSS.escape(selectedNotebookId)}"]`
+    );
+    if (!selectedNode) return;
 
-      selectedNode?.scrollIntoView({ block: "nearest" });
-    }, 0);
-  }, [selectedNotebookId, tree]);
+    let observer: ResizeObserver | undefined;
+    const scroll = () => {
+      if (!selectedNode.getClientRects().length) {
+        observer ??= new ResizeObserver(scroll);
+        observer.observe(selectedNode);
+        return;
+      }
+      observer?.disconnect();
+      selectedNode.scrollIntoView({ block: "nearest" });
+      scrolledNotebookId.current = selectedNotebookId;
+    };
+    const timer = window.setTimeout(scroll, 0);
+    return () => {
+      window.clearTimeout(timer);
+      observer?.disconnect();
+    };
+  }, [selectedNotebookId, tree, collapsedNotebookIds, collapsed, notebookSectionCollapsed, isLoading]);
+
+  const activePinnedTag = !isPluginPanelActive && view === "notebook" && selectedTag !== null && pinnedTags.includes(selectedTag)
+    ? selectedTag
+    : null;
+  // The collapsed rail has no pinned tags, so "All notes" stays highlighted there.
+  const pinnedTagHighlighted = activePinnedTag !== null && !collapsed;
+
+  const pinnedTagList = (
+    <PinnedTagList
+      tags={pinnedTags}
+      tagSummaries={tagsQuery.data?.tags}
+      activeTag={activePinnedTag}
+      section={pinnedTagsSection}
+      onSelectTag={onSelectTag}
+      onUnpinTag={onTogglePinnedTag}
+      onMoveTag={onMovePinnedTag}
+    />
+  );
 
   const visible = ({ id }: { id: string }) => !sidebar.hidden.includes(id);
   const navigation = orderEntries([
     {
       id: "all",
-      active: !isPluginPanelActive && view === "notebook" && selectedNotebookId === null,
+      active: !isPluginPanelActive && view === "notebook" && selectedNotebookId === null && !pinnedTagHighlighted,
       icon: <LayoutList className="h-4 w-4" />,
       label: t("notebookPane.allMemos"),
       onClick: onBackToList,
@@ -534,10 +602,16 @@ export const NotebookPane = ({
       <div
         ref={notebookScrollRef}
         className="flex-1 overflow-y-auto px-3 py-4 lg:pt-0"
-        onDragEnd={stopNotebookDragAutoScroll}
+        onDragEnd={() => {
+          stopNotebookDragAutoScroll();
+          pinnedGroupDrag.clear();
+        }}
+        onDragOverCapture={pinnedGroupDrag.onDragOverCapture}
+        onDropCapture={pinnedGroupDrag.onDropCapture}
         onDragLeave={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
             stopNotebookDragAutoScroll();
+            pinnedGroupDrag.clear();
           }
         }}
         onDragOver={handleNotebookScrollDragOver}
@@ -554,6 +628,9 @@ export const NotebookPane = ({
             />
           )}
         </nav>
+
+        {!pinnedTagsSection.belowNotebooks && pinnedTagList}
+        <PinnedGroupDropLine markerRef={pinnedGroupDrag.notebooksStartRef} visible={pinnedGroupDrag.lineAbove} />
 
         <div className="group mb-2 flex items-center justify-between gap-2">
           <SidebarSectionLabel
@@ -640,6 +717,8 @@ export const NotebookPane = ({
           </div>
         )}
 
+        <PinnedGroupDropLine markerRef={pinnedGroupDrag.notebooksEndRef} visible={pinnedGroupDrag.lineBelow} />
+        {pinnedTagsSection.belowNotebooks && pinnedTagList}
       </div>
       </div>
 

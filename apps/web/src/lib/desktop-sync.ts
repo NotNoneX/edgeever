@@ -32,8 +32,10 @@ import {
   type StagedResourceRewrite,
 } from "@/lib/desktop-sync-staged";
 import {
+  NON_RETRYABLE_SYNC_ERROR_CODES,
   createDesktopSyncIssueDetails,
   createDesktopSyncSummary,
+  isDesktopGlobalSyncIssueAutoRetryable,
   toDesktopGlobalSyncIssue,
   type DesktopGlobalSyncIssue,
   type DesktopSyncPhase,
@@ -50,12 +52,14 @@ export {
 } from "@/lib/desktop-sync-staged";
 
 export {
+  NON_RETRYABLE_SYNC_ERROR_CODES,
   createDesktopSyncDiagnosticText,
   createDesktopSyncIssueDetails,
   createDesktopSyncSummary,
   discardDesktopConflicts,
   discardDesktopMemoConflict,
   discardDesktopSyncIssue,
+  isDesktopGlobalSyncIssueAutoRetryable,
   recoverDesktopMemoUpdate,
   retryDesktopSyncIssue,
   type DesktopGlobalSyncIssue,
@@ -560,10 +564,12 @@ export const classifyDesktopSyncFailure = (item: Pick<DesktopOutboxItem, "kind">
   }
   if (error instanceof ApiRequestError) {
     const missingMemo = item.kind === "memo.update" && error.status === 404;
+    const errorCode = missingMemo ? "memo_not_found" : error.code ?? `http_${error.status}`;
+    const hardQuotaOrAuthStop = NON_RETRYABLE_SYNC_ERROR_CODES.has(errorCode);
     return {
       conflict: false,
-      retryable: !missingMemo && (error.status === 408 || error.status === 429 || error.status >= 500),
-      errorCode: missingMemo ? "memo_not_found" : error.code ?? `http_${error.status}`,
+      retryable: !missingMemo && !hardQuotaOrAuthStop && (error.status === 408 || error.status === 429 || error.status >= 500),
+      errorCode,
     };
   }
   return {
@@ -639,8 +645,23 @@ const bootstrapDesktopMirror = async (reset: boolean) => {
   let firstPage = true;
   let snapshotCursor = 0;
   let syncIdentity = "";
+  let compactBootstrap = false;
   do {
-    const page = await api.syncBootstrap({ afterId, limit: 200 });
+    let page;
+    try {
+      page = await api.syncBootstrap(
+        compactBootstrap
+          ? { afterId, limit: 200, tableRecords: true }
+          : { afterId, limit: 200 },
+      );
+    } catch (error) {
+      if (!compactBootstrap && error instanceof ApiRequestError && error.code === "table_upgrade_required") {
+        compactBootstrap = true;
+        page = await api.syncBootstrap({ afterId, limit: 200, tableRecords: true });
+      } else {
+        throw error;
+      }
+    }
     if (firstPage) {
       snapshotCursor = page.snapshotCursor;
       syncIdentity = page.syncIdentity ?? "";
@@ -825,6 +846,9 @@ export const getDesktopSyncSummary = async () => createDesktopSyncSummary(
   await request("sync.status", {}),
   lastGlobalSyncIssue,
 );
+
+export const isDesktopSyncAutoRetryBlocked = () =>
+  Boolean(lastGlobalSyncIssue && !isDesktopGlobalSyncIssueAutoRetryable(lastGlobalSyncIssue));
 
 export const getDesktopSyncIssues = async () => {
   const response = await request("sync.outbox.list", { limit: 200, includeConflicts: true });
